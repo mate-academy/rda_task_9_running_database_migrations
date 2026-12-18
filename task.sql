@@ -38,3 +38,16 @@ CREATE TABLE ProductInventory (
     PRIMARY KEY (ID)
 );
 --rollback DROP TABLE ProductInventory;
+
+--changeset mata.academy:5 labels:0.0.2
+CREATE TABLE Users (
+    ID INT PRIMARY KEY,
+    FirstName VARCHAR(50),
+    LastName VARCHAR(50),
+    Email VARCHAR(255)
+);
+--rollback DROP TABLE Users;
+
+--changeset mata.academy:6 labels:0.0.3
+CREATE INDEX Email ON Users(Email);
+--rollback DROP INDEX Email on Users;
