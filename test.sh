@@ -1,101 +1,143 @@
-#! /bin/bash
+#!/bin/bash
 
-### This script is used to run end-to-end testing of the schema migrations, developed in this task. 
+# End-to-end tests for ShopDB Liquibase migrations
 
-### Initial setup phase
-echo "INFO: Starting a MySQL database server for tests"
-docker network create -d bridge test-network
-docker run --name mysql --network=test-network --hostname mysql  \
--e MYSQL_ROOT_PASSWORD=P@ssw0rd -v $(pwd):/scripts -d mysql:8.0-debian
+set -e
 
-echo "INFO: Wainting for database server to initialize"
-sleep 15 
+NETWORK="test-network"
+MYSQL_CONTAINER="mysql"
+DB_NAME="ShopDB"
+DB_USER="root"
+DB_PASSWORD="P@ssw0rd"
+CHANGELOG="task.sql"
 
-echo "INFO: Creating a database for test"
-docker exec mysql sh -c 'mysql -u root -pP@ssw0rd < /scripts/test-queries/1-create-database.sql'
+# Always clean up containers and network
+cleanup() {
+    docker rm -f "$MYSQL_CONTAINER" >/dev/null 2>&1 || true
+    docker network rm "$NETWORK" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
 
-### v0.0.1
-echo "INFO: Running the database migration 0.0.1"
-docker run --network=test-network -v $(pwd):/repos --workdir /repos/ -e INSTALL_MYSQL=true \
-    -e LIQUIBASE_COMMAND_USERNAME=root \
-    -e LIQUIBASE_COMMAND_PASSWORD=P@ssw0rd \
-    -e LIQUIBASE_COMMAND_URL=jdbc:mysql://mysql:3306/ShopDB \
-    liquibase/liquibase liquibase update --labels="0.0.1" 
+# Run Liquibase command
+run_liquibase() {
+    docker run --rm \
+        --network="$NETWORK" \
+        -v "$(pwd):/repos" \
+        --workdir /repos \
+        -e INSTALL_MYSQL=true \
+        -e LIQUIBASE_COMMAND_CHANGELOG_FILE="$CHANGELOG" \
+        -e LIQUIBASE_COMMAND_USERNAME="$DB_USER" \
+        -e LIQUIBASE_COMMAND_PASSWORD="$DB_PASSWORD" \
+        -e LIQUIBASE_COMMAND_URL="jdbc:mysql://mysql:3306/$DB_NAME" \
+        liquibase/liquibase \
+        "$@"
+}
 
-echo "INFO: Tagging a database version (0.0.1)"
-docker run --network=test-network -v $(pwd):/repos --workdir /repos/ -e INSTALL_MYSQL=true \
-    -e LIQUIBASE_COMMAND_USERNAME=root \
-    -e LIQUIBASE_COMMAND_PASSWORD=P@ssw0rd \
-    -e LIQUIBASE_COMMAND_URL=jdbc:mysql://mysql:3306/ShopDB \
-    liquibase/liquibase liquibase tag 0.0.1  
+# Run SQL test
+run_sql_test() {
+    local file="$1"
 
-echo "INFO: Running the tests for database schema version 0.0.1"
-docker exec mysql sh -c 'mysql -u root -pP@ssw0rd < /scripts/test-queries/2-test-0.0.1.sql' > log.txt
-errors=$(cat log.txt | grep "^Error" || true)
-if [ -n "$errors" ]; then echo $errors && exit 1; fi
+    echo "INFO: Running SQL test: $file"
 
-### v0.0.2 deployment 
-echo "INFO: Running the database migration 0.0.2"
-docker run --network=test-network -v $(pwd):/repos --workdir /repos/ -e INSTALL_MYSQL=true \
-    -e LIQUIBASE_COMMAND_USERNAME=root \
-    -e LIQUIBASE_COMMAND_PASSWORD=P@ssw0rd \
-    -e LIQUIBASE_COMMAND_URL=jdbc:mysql://mysql:3306/ShopDB \
-    liquibase/liquibase liquibase update --labels="0.0.2" 
+    docker exec -i "$MYSQL_CONTAINER" \
+        mysql -u "$DB_USER" -p"$DB_PASSWORD" "$DB_NAME" < "$file"
+}
 
-echo "INFO: Tagging a database version (0.0.2)"
-docker run --network=test-network -v $(pwd):/repos --workdir /repos/ -e INSTALL_MYSQL=true \
-    -e LIQUIBASE_COMMAND_USERNAME=root \
-    -e LIQUIBASE_COMMAND_PASSWORD=P@ssw0rd \
-    -e LIQUIBASE_COMMAND_URL=jdbc:mysql://mysql:3306/ShopDB \
-    liquibase/liquibase liquibase tag 0.0.2
+echo "INFO: Starting MySQL database server"
 
-echo "INFO: Running the tests for database schema version 0.0.2"
-docker exec mysql sh -c 'mysql -u root -pP@ssw0rd < /scripts/test-queries/3-test-0.0.2.sql' > log.txt
-errors=$(cat log.txt | grep "^Error" || true)
-if [ -n "$errors" ]; then echo $errors && exit 1; fi
+docker network create "$NETWORK"
 
-### v0.0.3 deployment 
-echo "INFO: Running the database migration 0.0.3"
-docker run --network=test-network -v $(pwd):/repos --workdir /repos/ -e INSTALL_MYSQL=true \
-    -e LIQUIBASE_COMMAND_USERNAME=root \
-    -e LIQUIBASE_COMMAND_PASSWORD=P@ssw0rd \
-    -e LIQUIBASE_COMMAND_URL=jdbc:mysql://mysql:3306/ShopDB \
-    liquibase/liquibase liquibase update --labels="0.0.3" 
+docker run --name "$MYSQL_CONTAINER" \
+    --network="$NETWORK" \
+    --hostname mysql \
+    -e MYSQL_ROOT_PASSWORD="$DB_PASSWORD" \
+    -v "$(pwd):/scripts" \
+    -d mysql:8.0-debian
 
-echo "INFO: Tagging a database version (0.0.3)"
-docker run --network=test-network -v $(pwd):/repos --workdir /repos/ -e INSTALL_MYSQL=true \
-    -e LIQUIBASE_COMMAND_USERNAME=root \
-    -e LIQUIBASE_COMMAND_PASSWORD=P@ssw0rd \
-    -e LIQUIBASE_COMMAND_URL=jdbc:mysql://mysql:3306/ShopDB \
-    liquibase/liquibase liquibase tag 0.0.3
+echo "INFO: Waiting for MySQL to initialize"
 
-echo "INFO: Running the tests for database schema version 0.0.3"
-docker exec mysql sh -c 'mysql -u root -pP@ssw0rd < /scripts/test-queries/3-test-0.0.3.sql' > log.txt
-errors=$(cat log.txt | grep "^Error" || true)
-if [ -n "$errors" ]; then echo $errors && exit 1; fi
+for i in {1..60}; do
+    if docker exec "$MYSQL_CONTAINER" \
+        mysqladmin ping -h localhost -u "$DB_USER" -p"$DB_PASSWORD" --silent; then
+        break
+    fi
 
-### rollback to v0.0.2
-echo "INFO: rolling back to database version 0.0.2"
-docker run --network=test-network -v $(pwd):/repos --workdir /repos/ -e INSTALL_MYSQL=true \
-    -e LIQUIBASE_COMMAND_USERNAME=root \
-    -e LIQUIBASE_COMMAND_PASSWORD=P@ssw0rd \
-    -e LIQUIBASE_COMMAND_URL=jdbc:mysql://mysql:3306/ShopDB \
-    liquibase/liquibase liquibase rollback 0.0.2
+    if [ "$i" -eq 60 ]; then
+        echo "ERROR: MySQL did not start in time"
+        exit 1
+    fi
 
-echo "INFO: Running the tests for database schema version 0.0.2"
-docker exec mysql sh -c 'mysql -u root -pP@ssw0rd < /scripts/test-queries/3-test-0.0.2.sql' > log.txt
-errors=$(cat log.txt | grep "^Error" || true)
-if [ -n "$errors" ]; then echo $errors && exit 1; fi
+    sleep 2
+done
 
-### rollback to v0.0.1 
-echo "INFO: rolling back to database version 0.0.1"
-docker run --network=test-network -v $(pwd):/repos --workdir /repos/ -e INSTALL_MYSQL=true \
-    -e LIQUIBASE_COMMAND_USERNAME=root \
-    -e LIQUIBASE_COMMAND_PASSWORD=P@ssw0rd \
-    -e LIQUIBASE_COMMAND_URL=jdbc:mysql://mysql:3306/ShopDB \
-    liquibase/liquibase liquibase rollback 0.0.1
+echo "INFO: Creating database"
 
-echo "INFO: Running the tests for database schema version 0.0.1"
-docker exec mysql sh -c 'mysql -u root -pP@ssw0rd < /scripts/test-queries/2-test-0.0.1.sql' > log.txt
-errors=$(cat log.txt | grep "^Error" || true)
-if [ -n "$errors" ]; then echo $errors && exit 1; fi
+docker exec "$MYSQL_CONTAINER" \
+    mysql -u "$DB_USER" -p"$DB_PASSWORD" \
+    < test-queries/1-create-database.sql
+
+# --------------------------------------------------
+# Version 0.0.1
+# --------------------------------------------------
+
+echo "INFO: Applying migration 0.0.1"
+
+run_liquibase update --labels="0.0.1"
+
+echo "INFO: Tagging version 0.0.1"
+
+run_liquibase tag 0.0.1
+
+run_sql_test test-queries/2-test-0.0.1.sql
+
+# --------------------------------------------------
+# Version 0.0.2
+# --------------------------------------------------
+
+echo "INFO: Applying migration 0.0.2"
+
+run_liquibase update --labels="0.0.2"
+
+echo "INFO: Tagging version 0.0.2"
+
+run_liquibase tag 0.0.2
+
+run_sql_test test-queries/3-test-0.0.2.sql
+
+# --------------------------------------------------
+# Version 0.0.3
+# --------------------------------------------------
+
+echo "INFO: Applying migration 0.0.3"
+
+run_liquibase update --labels="0.0.3"
+
+echo "INFO: Tagging version 0.0.3"
+
+run_liquibase tag 0.0.3
+
+run_sql_test test-queries/3-test-0.0.3.sql
+
+# --------------------------------------------------
+# Rollback to version 0.0.2
+# --------------------------------------------------
+
+echo "INFO: Rolling back to version 0.0.2"
+
+run_liquibase rollback 0.0.2
+
+run_sql_test test-queries/3-test-0.0.2.sql
+
+# --------------------------------------------------
+# Rollback to version 0.0.1
+# --------------------------------------------------
+
+echo "INFO: Rolling back to version 0.0.1"
+
+run_liquibase rollback 0.0.1
+
+run_sql_test test-queries/2-test-0.0.1.sql
+
+echo "============================================"
+echo "SUCCESS: All database migration tests passed!"
+echo "============================================"
