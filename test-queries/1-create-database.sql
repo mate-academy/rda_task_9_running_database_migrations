@@ -1,1 +1,1 @@
-create database ShopDB; 
+CREATE DATABASE IF NOT EXISTS ShopDB;
